@@ -1,7 +1,8 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-#include <Arduino.h>
+#include <stddef.h>
+#include <stdint.h>
 
 // --- CẤU HÌNH PHẦN CỨNG ---
 #define ENCODER_PIN             32          

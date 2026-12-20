@@ -1,16 +1,20 @@
 #include "calculate_speed.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <cmath> 
+
+static portMUX_TYPE speed_spinlock = portMUX_INITIALIZER_UNLOCKED;
 
 //---  2. TÍNH TỐC ĐỘ ---
 float calculate_speed() {
-    noInterrupts();
+    portENTER_CRITICAL(&speed_spinlock);
     int16_t N = N_counter; 
     uint32_t first = time_first_ticks; 
     uint32_t last = time_last_ticks;
     
     N_counter = 0; 
     first_edge_detected = false;
-    interrupts(); 
+    portEXIT_CRITICAL(&speed_spinlock);
 
     uint32_t period_ticks = 0; 
     float current_rpm = 0.0;
