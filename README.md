@@ -2,7 +2,7 @@
 
 [![MCU](https://img.shields.io/badge/MCU-ESP32-E7352C)](#ii-hardware-design)
 [![Language](https://img.shields.io/badge/Language-C%2FC%2B%2B-00599C)](#iii-software-design)
-[![Interface](https://img.shields.io/badge/HMI-LabVIEW%20over%20UART-FFB400)](#33-labview-interface)
+[![Interface](https://img.shields.io/badge/HMI-LabVIEW%20over%20UART-FFB400)](#34-labview-interface)
 [![Sampling](https://img.shields.io/badge/Sampling-50%20ms-2EA44F)](#specifications)
 
 Closed-loop **speed controller for a BLDC hub motor** on **ESP32**, with a **LabVIEW** interface for tuning, monitoring and response testing. Speed is measured from the motor's Hall sensors with a pulse-period method, regulated by a PID loop every 50 ms, and commanded to the motor driver as an analog throttle voltage. Built for one wheel of a **Mars Rover 6x6 model**.
@@ -29,7 +29,7 @@ Closed-loop **speed controller for a BLDC hub motor** on **ESP32**, with a **Lab
 | PC link | UART, LabVIEW HMI |
 | Sampling, PID and PC update period | 50 ms |
 | Speed measurement | Pulse-period method on both edges of the multiplied Hall signal |
-| Pulses per revolution (`Ne`) | 90 (30 pole pairs × 3 from the pulse multiplier) |
+| Pulses per revolution (`Ne`) | 90 (30 poles × 3 from the pulse multiplier) |
 | Throttle output | 20 kHz, 10-bit PWM (`0–1023`), level-shifted to 0–5 V, low-pass filtered and buffered to an analog voltage |
 | Lowest measurable speed | 13.8 rpm (limited by the 50 ms window) |
 | Tuned gains (working range around 150 rpm) | Kp = 0.7, Ki = 0.2, Kd = 0.14 |
@@ -148,7 +148,7 @@ T0           = Period_ticks / (f_clock / Prescaler)                    f_clock =
 rpm          = (N − 1) / T0 × 60 / Ne                                  Ne = 90
 ```
 
-`N` is the number of edges in the window and `T0` the time from first to last edge. At least **N = 2** edges are needed, which sets the 13.8 rpm floor. If the speed falls so low that a window contains fewer than two edges, the reading is held, and the motor is declared stopped (0 rpm) only when no new edge appears in the following windows.
+`N` is the number of edges in the window, `T0` the time from first to last edge, and `Ne = 30 poles × 3 = 90`. At least **N = 2** edges are needed, which sets the 13.8 rpm floor. If the speed falls so low that a window contains fewer than two edges, the reading is held, and the motor is declared stopped (0 rpm) only when no new edge appears in the following windows.
 
 | Task sequence | Measurement flow | Edge interrupt |
 | --- | --- | --- |
@@ -199,11 +199,12 @@ Larger Kp gives a faster response but more overshoot and oscillation. A large Ki
 ### 3.5 Repository structure
 
 ```
-PID_SpeedControl/
+PID_Speed_Control/
 ├── docs/
 │   └── images/                   # Report figures and test plots
 ├── include/                      # Header files (config, PID, speed, filter)
 ├── lib/                          # Extra libraries (unused ACS712 reference)
+├── LabView/                      # LabVIEW monitoring and control interface (LapView_HTDieuKhienTocDo.vi)
 ├── src/                          # ESP-IDF firmware sources (app_main, drivers)
 ├── .vscode/                      # Editor configuration
 ├── CMakeLists.txt                # Top-level ESP-IDF CMake configuration
@@ -234,7 +235,7 @@ idf.py -p <PORT> flash
 **Run the interface**
 
 1. Flash the firmware to the ESP32.
-2. Open `LapView_HTDieuKhienTocDo.vi` in LabVIEW and select the ESP32 serial port.
+2. Open `LabView/LapView_HTDieuKhienTocDo.vi` in LabVIEW and select the ESP32 serial port.
 3. Start with direct-throttle mode to find `PWM_MIN` and `PWM_MAX` for your motor, then switch to slider mode and tune the gains.
 
 ---
@@ -256,7 +257,7 @@ Measured on the bench with the motor's own Hall sensors. Reference instruments: 
 | 5 | Step response | See table below, overshoot within 10 % |
 | 6 | Tracking of sine and triangle references (T = 5, 10, 15 s) | Best in 100–150 rpm, error below 5 % when the setpoint changes by less than 4 rpm per 50 ms |
 | 7 | Load change at 50, 100 and 150 rpm | Speed dips on load, recovers to the set speed with small oscillation, short overshoot on release |
-| 8 | ADC voltage against VOM | Mean error 0.75 %, maximum 2.93 % at 1.33 V |
+| 8 | ADC voltage against VOM (theoretical gain `V = 3.3 / 4095 × ADC`) | Mean error 0.75 %, maximum 2.93 % at 1.33 V |
 | 9 | 50 ms ESP32–LabVIEW cycle | Receive and reply complete inside one 50 ms cycle on the oscilloscope |
 
 **Step response (Kp = 0.7, Ki = 0.2, Kd = 0.14)**
