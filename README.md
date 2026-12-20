@@ -1,14 +1,307 @@
-# BLDC Motor Speed Control & Monitoring System
+# PID_Speed_Control — BLDC Motor Speed Control and LabVIEW Monitoring
 
-## Project Description
-This project focuses on designing, manufacturing, and validating a closed-loop speed control system for Brushless DC (BLDC) motors. It features an integrated Human-Machine Interface (HMI) for real-time data acquisition and monitoring.
+[![MCU](https://img.shields.io/badge/MCU-ESP32-E7352C)](#ii-hardware-design)
+[![Language](https://img.shields.io/badge/Language-C%2FC%2B%2B-00599C)](#iii-software-design)
+[![Interface](https://img.shields.io/badge/HMI-LabVIEW%20over%20UART-FFB400)](#33-labview-interface)
+[![Sampling](https://img.shields.io/badge/Sampling-50%20ms-2EA44F)](#specifications)
 
-## Key Features & Technologies
-* **Control Algorithm:** Developed and optimized PID control algorithms to maintain stable motor speed under changing load conditions.
-* **Monitoring Interface:** Built using LabVIEW to display real-time parameters and monitor system performance.
-* **Firmware & Hardware:** Written in C language for microcontrollers, integrated with custom hardware circuits.
+Closed-loop **speed controller for a BLDC hub motor** on **ESP32**, with a **LabVIEW** interface for tuning, monitoring and response testing. Speed is measured from the motor's Hall sensors with a pulse-period method, regulated by a PID loop every 50 ms, and commanded to the motor driver as an analog throttle voltage. Built for one wheel of a **Mars Rover 6x6 model**.
 
-## Verification & Testing (QA Focus)
-* **Functional Testing:** Designed and executed specific test scenarios to validate the PID controller's responsiveness and stability under different loads.
-* **End-to-End Validation:** Tested data transmission from the microcontroller to the LabVIEW interface to ensure accurate data and no lag.
-* **Defect Isolation:** Analyzed system logs to find, document, and fix firmware and hardware communication bugs.
+> **Scope:** this project covers speed measurement and the speed control loop. There is **no current loop** and **no active braking** (see [Limitations](#vi-limitations-and-known-issues)). The communication protocol between ESP32 and PC is only described at the level needed to use the interface.
+
+**Contents:** [Demo](#demo) · [Specifications](#specifications) · [I. Overall system design](#i-overall-system-design) · [II. Hardware design](#ii-hardware-design) · [III. Software design](#iii-software-design) · [IV. Getting started](#iv-getting-started) · [V. Verification](#v-verification) · [VI. Limitations](#vi-limitations-and-known-issues) · [VII. Future improvements](#vii-future-improvements)
+
+---
+
+## Demo
+
+| LabVIEW interface | Built circuit |
+| --- | --- |
+| [![LabVIEW user interface](docs/images/fig-4-2-11.png)](docs/images/fig-4-2-11.png) | [![Soldered circuit on perforated board](docs/images/fig-5-2.png)](docs/images/fig-5-2.png) |
+
+---
+
+## Specifications
+
+| Item | Value |
+| --- | --- |
+| Controller | ESP32 |
+| PC link | UART, LabVIEW HMI |
+| Sampling, PID and PC update period | 50 ms |
+| Speed measurement | Pulse-period method on both edges of the multiplied Hall signal |
+| Pulses per revolution (`Ne`) | 90 (30 pole pairs × 3 from the pulse multiplier) |
+| Throttle output | 50 kHz PWM, level-shifted to 0–5 V, low-pass filtered and buffered to an analog voltage |
+| Lowest measurable speed | 13.8 rpm (limited by the 50 ms window) |
+| Tuned gains (working range around 150 rpm) | Kp = 0.7, Ki = 0.2, Kd = 0.14 |
+| Operating modes | Slider step (PID 1, pin 27), waveform tracking (PID 2, pin 23), direct open-loop throttle (pin 25) |
+
+**Reference documents**
+
+- Full project report (Vietnamese): `docs/` *(add the exported PDF here)*
+
+---
+
+## I. Overall system design
+
+### 1.1 Overall layout
+
+[![Overall layout](docs/images/fig-3-1-1.png)](docs/images/fig-3-1-1.png)
+
+*Figure 1. Overall layout from the LabVIEW interface to the motor.*
+
+- **PC ↔ ESP32:** two-way link. Kp, Ki, Kd and the set speed ω* go down; measured speed ωm and PID terms come back.
+- **Hall sensors → pulse multiplier → level shifter → ESP32:** the three Hall lines (A, B, C) feed the pulse multiplier, whose 0–5 V output is shifted to 0–3.3 V before the ESP32 input pin.
+- **ESP32 → PWM/DC circuit → motor driver:** the PWM pin drives the PWM/DC circuit, which produces the throttle voltage `Uga` for the driver's throttle input.
+- **Motor driver → motor:** three phases A, B, C.
+- **Voltage feedback:** `Uga` is also read back through a level shifter by the ESP32 ADC for monitoring.
+
+### 1.2 Principle schematic
+
+[![Principle schematic](docs/images/fig-3-2-1.png)](docs/images/fig-3-2-1.png)
+
+*Figure 2. Closed-loop structure: controller, signal processor, actuator, and the feedback signals.*
+
+### 1.3 Control principle
+
+[![Control principle diagram](docs/images/fig-3-3-1.png)](docs/images/fig-3-3-1.png)
+
+*Figure 3. The target speed ω\* is compared with the measured speed ωm. The controller outputs a duty cycle, the PWM/DC circuit converts it to `Uga`, and the driver powers the motor. Speed is fed back to the comparison point.*
+
+---
+
+## II. Hardware design
+
+### 2.1 Hardware requirements
+
+| Item | Requirement |
+| --- | --- |
+| Processor | ESP32 |
+| PC link | UART to a LabVIEW application |
+| Speed feedback | Motor Hall sensors, passed through a pulse multiplier |
+| Actuation | Analog throttle voltage into a BLDC motor driver |
+| Voltage monitoring | ADC readback of the throttle voltage, error under 5 % |
+
+### 2.2 Pinout
+
+| Signal | ESP32 pin | Notes |
+| --- | --- | --- |
+| Pulse input (speed) | `32` | Output of the pulse multiplier after level shifting, external interrupt on both edges |
+| PWM, PID 1 (slider mode) | `27` | Used when `SetSpeed > 0` |
+| PWM, PID 2 (waveform mode) | `23` | Used when `SetSpeed = 0` (waveform from LabVIEW) |
+| PWM, direct throttle | `25` | Open-loop, LabVIEW sends 0–1023 |
+| Throttle readback | ADC pin | See firmware for the pin |
+
+### 2.3 PWM/DC circuit
+
+[![PWM/DC circuit](docs/images/fig-4-1-1.png)](docs/images/fig-4-1-1.png)
+
+*Figure 4. PWM/DC circuit.*
+
+A 3.3 V, 50 kHz PWM from the ESP32 passes through a transistor stage that raises the swing to 0–5 V, then a low-pass filter that keeps only the average value, then a buffer so the driver input does not load the filter.
+
+### 2.4 Pulse multiplier circuit
+
+[![Pulse multiplier circuit](docs/images/fig-4-1-2.png)](docs/images/fig-4-1-2.png)
+[![Simulated output in Proteus](docs/images/fig-4-1-3.png)](docs/images/fig-4-1-3.png)
+
+*Figure 5. Pulse multiplier (top) and its Proteus simulation (bottom; the green trace is the output).*
+
+The circuit implements `OUTPUT = (A·B) + (A·C) + (B·C)` with AND and OR gates, so the output is high whenever at least two of the three Hall signals are high. This triples the pulse rate of a single Hall channel. At low speed this gives more pulses inside each 50 ms window, which reduces the quantization error of the measurement.
+
+### 2.5 Build
+
+[![Circuit schematic](docs/images/fig-5-1.png)](docs/images/fig-5-1.png)
+
+*Figure 6. Schematic of the built circuit.*
+
+The circuit is soldered on perforated copper board so that signals are easy to probe and parts are easy to change. Motor Hall and phase wires go through terminal blocks before the driver, so voltages can be measured without touching solder joints.
+
+---
+
+## III. Software design
+
+### 3.1 Software requirements
+
+| Group | Requirement |
+| --- | --- |
+| Control | Set the target speed and tune Kp, Ki, Kd from the interface |
+| Monitoring | Throttle voltage, actual speed and the PID terms (error, integral, derivative, output) |
+| Testing | Evaluate static and dynamic response (step, sine, triangle, sawtooth, square) |
+| Timing | Sampling, PID and ESP32–LabVIEW exchange at a stable 50 ms |
+| Accuracy | Speed and voltage error under 5 %, lowest measurable speed 14 rpm |
+| Dynamics | Overshoot at most 10 % on a sudden speed increase, hold speed under load changes |
+
+### 3.2 Speed measurement
+
+[![Timing diagram](docs/images/fig-4-2-1.png)](docs/images/fig-4-2-1.png)
+
+*Figure 7. Timing diagram of the pulse-period method.*
+
+Inside each sampling window `Tw = 50 ms`, a timer-based method records the first and last edge and counts the edges:
+
+```
+Period_ticks = (last_time_tick − first_time_tick) + (x − 1) × TOP      TOP = 50000, x = timer overflows
+T0           = Period_ticks / (f_clock / Prescaler)                    f_clock = 80 MHz, Prescaler = 80
+rpm          = (N − 1) / T0 × 60 / Ne                                  Ne = 90
+```
+
+`N` is the number of edges in the window and `T0` the time from first to last edge. At least **N = 2** edges are needed, which sets the 13.8 rpm floor. If the speed falls so low that a window contains fewer than two edges, the reading is held, and the motor is declared stopped (0 rpm) only when no new edge appears in the following windows.
+
+| Task sequence | Measurement flow | Edge interrupt |
+| --- | --- | --- |
+| [![Task sequence](docs/images/fig-4-2-2.png)](docs/images/fig-4-2-2.png) | [![Measurement flowchart](docs/images/fig-4-2-3.png)](docs/images/fig-4-2-3.png) | [![Interrupt flowchart](docs/images/fig-4-2-4.png)](docs/images/fig-4-2-4.png) |
+
+### 3.3 Speed control
+
+[![PID controller](docs/images/fig-4-2-5.png)](docs/images/fig-4-2-5.png)
+
+```
+u(t) = Kp·e(t) + Ki·∫e(τ)dτ + Kd·de(t)/dt          e(t) = SetSpeed − MeasuredSpeed
+```
+
+[![Control algorithm flowchart](docs/images/fig-4-2-9.png)](docs/images/fig-4-2-9.png)
+
+*Figure 8. Control algorithm flowchart.*
+
+Each 50 ms cycle:
+
+1. Receive Kp, Ki, Kd and `SetSpeed` from LabVIEW, and compute the measured speed from the pulses.
+2. **Normalize** set and measured speed by `MAX_SPEED_RPM` to a 0–1 scale, so one gain set behaves consistently across the speed range.
+3. **Select the mode:** `SetSpeed > 0` runs PID 1 (slider, pin 27). `SetSpeed = 0` switches to PID 2, which follows the waveform sent by LabVIEW (pin 23).
+4. Compute the P, I and D terms, with **anti-windup**: the integral term is locked if it leaves `[0, 1]`.
+5. **Clamp** the PID output to `[0, 1]` and map it to the PWM range the driver accepts.
+6. Send the telemetry back to LabVIEW.
+
+Effect of each gain, measured on the motor:
+
+| Kp | Ki | Kd |
+| --- | --- | --- |
+| [![Kp sweep](docs/images/fig-4-2-6.png)](docs/images/fig-4-2-6.png) | [![Ki sweep](docs/images/fig-4-2-7.png)](docs/images/fig-4-2-7.png) | [![Kd sweep](docs/images/fig-4-2-8.png)](docs/images/fig-4-2-8.png) |
+
+Larger Kp gives a faster response but more overshoot and oscillation. A large Ki reaches the set speed quickly but overshoots strongly. A reasonable Kd smooths the response but amplifies noise if it is not balanced with the other two.
+
+### 3.4 LabVIEW interface
+
+[![LabVIEW wiring diagram](docs/images/fig-4-2-10.png)](docs/images/fig-4-2-10.png)
+[![LabVIEW user interface](docs/images/fig-4-2-11.png)](docs/images/fig-4-2-11.png)
+
+*Figure 9. LabVIEW block diagram and front panel.*
+
+| Mode | Purpose |
+| --- | --- |
+| **Step via slider** | Set a fixed target with `LV_SetSpeed`, tune Kp, Ki, Kd, and read settling time, overshoot and steady-state error from the `LV_SetSpeed` – `Motor_Speed` chart |
+| **Changing setpoint** | Sine, triangle, sawtooth or square reference with adjustable period, shown on the `LV_WaveformSpeed` chart, to test tracking |
+| **Direct throttle** | Open-loop. LabVIEW sends 0–1023 to the PWM on pin 25, which finds the minimum PWM where the motor starts and the maximum PWM at top speed. Use it to set `PWM_MIN` and `PWM_MAX` when changing motors |
+
+### 3.5 Repository structure
+
+```
+PID_Speed_Control/
+├── src/                          # ESP32 firmware sources
+├── include/                      # Headers
+├── lib/                          # Project libraries
+├── .vscode/                      # Editor configuration
+├── CMakeLists.txt                # Build configuration
+├── LapView_HTDieuKhienTocDo.vi   # LabVIEW monitoring and control interface
+└── README.md
+```
+
+---
+
+## IV. Getting started
+
+> **To complete:** the items below were not in the report. Fill them in from the firmware before publishing.
+
+- Toolchain and version: `<fill in>`
+- Board: ESP32 (`<module name>`)
+- UART baud rate and packet format used by the `.vi`: `<fill in>`
+
+**Run the interface**
+
+1. Flash the firmware to the ESP32.
+2. Open `LapView_HTDieuKhienTocDo.vi` in LabVIEW and select the ESP32 serial port.
+3. Start with direct-throttle mode to find `PWM_MIN` and `PWM_MAX` for your motor, then switch to slider mode and tune the gains.
+
+---
+
+## V. Verification
+
+### 5.1 Test conditions
+
+Measured on the bench with the motor's own Hall sensors. Reference instruments: a tachometer for speed, an oscilloscope for pulse timing, and a multimeter (VOM) for voltage. Load tests were done by hand-braking the motor in light and heavy steps.
+
+### 5.2 Summary of results
+
+| # | Test | Result |
+| --- | --- | --- |
+| 1 | Speed algorithm against tachometer, oscilloscope and serial monitor | 49.7 rpm: 49.5 calculated, 49.58–50.02 on serial. 148.9 rpm: 148.8, 148.69–149.44. 375.4 rpm: 375, 375.68–376.51 |
+| 2 | Lowest measurable speed | 13.8 rpm on serial, 13.77 calculated, 13.9 tachometer |
+| 3 | Speed error against tachometer at 61.3, 166.3 and 257 rpm | Below 5 % at all three |
+| 4 | Measurement spread | Standard deviation 0.26, 0.27 and 0.25 rpm at those three speeds |
+| 5 | Step response | See table below, overshoot within 10 % |
+| 6 | Tracking of sine and triangle references (T = 5, 10, 15 s) | Best in 100–150 rpm, error below 5 % when the setpoint changes by less than 4 rpm per 50 ms |
+| 7 | Load change at 50, 100 and 150 rpm | Speed dips on load, recovers to the set speed with small oscillation, short overshoot on release |
+| 8 | ADC voltage against VOM | Mean error 0.75 %, maximum 2.93 % at 1.33 V |
+| 9 | 50 ms ESP32–LabVIEW cycle | Receive and reply complete inside one 50 ms cycle on the oscilloscope |
+
+**Step response (Kp = 0.7, Ki = 0.2, Kd = 0.14)**
+
+[![Step response](docs/images/fig-6-2-1.png)](docs/images/fig-6-2-1.png)
+
+| Change | Overshoot | Settling time |
+| --- | --- | --- |
+| 150 → 180 rpm | 4.4 rpm (2.5 %) | 0.4 s |
+| 70 → 150 rpm | 8.3 rpm (4.6 %) | 1.2 s |
+| 200 → 130 rpm | 13.8 rpm (7.67 %) | 1.6 s |
+| 150 → 20 rpm | 17 rpm (9.4 %) | 2.05 s |
+
+Overshoot is larger and settling is slower when decelerating, since there is no active braking and the motor slows only by coasting.
+
+**Pulse measurement on the oscilloscope**
+
+| 49.7 rpm | 148.9 rpm | 375.4 rpm | 13.9 rpm |
+| --- | --- | --- | --- |
+| [![49.7 rpm](docs/images/fig-6-1-1.png)](docs/images/fig-6-1-1.png) | [![148.9 rpm](docs/images/fig-6-1-2.png)](docs/images/fig-6-1-2.png) | [![375.4 rpm](docs/images/fig-6-1-3.png)](docs/images/fig-6-1-3.png) | [![13.9 rpm](docs/images/fig-6-1-4.png)](docs/images/fig-6-1-4.png) |
+
+**Tracking and load tests**
+
+| Sine reference | Triangle reference |
+| --- | --- |
+| [![Sine tracking, plot 1](docs/images/fig-6-2-2-1.png)](docs/images/fig-6-2-2-1.png) | [![Triangle tracking, plot 1](docs/images/fig-6-2-3-1.png)](docs/images/fig-6-2-3-1.png) |
+| [![Sine tracking, plot 2](docs/images/fig-6-2-2-2.png)](docs/images/fig-6-2-2-2.png) | [![Triangle tracking, plot 2](docs/images/fig-6-2-3-2.png)](docs/images/fig-6-2-3-2.png) |
+
+| 50 rpm, no load and loaded | 100 rpm | 150 rpm |
+| --- | --- | --- |
+| [![Load test at 50 rpm](docs/images/fig-6-2-4.png)](docs/images/fig-6-2-4.png) | [![Load test at 100 rpm](docs/images/fig-6-2-5.png)](docs/images/fig-6-2-5.png) | [![Load test at 150 rpm](docs/images/fig-6-2-6.png)](docs/images/fig-6-2-6.png) |
+
+**Timing and voltage checks**
+
+[![ADC error against VOM](docs/images/fig-6-3-1.png)](docs/images/fig-6-3-1.png)
+[![ESP32 and LabVIEW 50 ms cycle](docs/images/fig-6-3-2.png)](docs/images/fig-6-3-2.png)
+
+---
+
+## VI. Limitations and known issues
+
+- Speed loop only. There is no current loop, so response is slower and slightly oscillatory during acceleration, braking and load changes.
+- No active braking, so deceleration takes longer than acceleration.
+- Below about 13.8 rpm the speed cannot be measured, because a 50 ms window then holds fewer than two edges.
+- Tracking error is clearly larger in the 20–40 rpm range, and grows when the reference changes quickly (for example T = 5 s).
+- Gains were tuned for around 150 rpm, the working range of the vehicle. Other ranges may need retuning.
+- Tested on one wheel on a bench, not on the full six-wheel vehicle or under road load.
+- FreeRTOS is not used, so the 50 ms period is not scheduled deterministically.
+
+---
+
+## VII. Future improvements
+
+- Move to FreeRTOS on the central ESP32 and on every wheel, so the 50 ms cycle is scheduled deterministically.
+- Add a current loop inside the speed loop for smoother acceleration, more accurate braking and better rejection of sudden load changes.
+- Add active braking to shorten deceleration.
+
+---
+
+## Credits
+
+Specialized project (Đồ án chuyên ngành), semester 251, Faculty of Transportation Engineering, Ho Chi Minh City University of Technology (HCMUT, VNU-HCM).
+Authors: Võ Thị Hoàng Châu, Nguyễn Tiến Thọ. Supervisor: Dr. Trần Đăng Long.
