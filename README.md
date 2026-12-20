@@ -30,7 +30,7 @@ Closed-loop **speed controller for a BLDC hub motor** on **ESP32**, with a **Lab
 | Sampling, PID and PC update period | 50 ms |
 | Speed measurement | Pulse-period method on both edges of the multiplied Hall signal |
 | Pulses per revolution (`Ne`) | 90 (30 pole pairs × 3 from the pulse multiplier) |
-| Throttle output | 50 kHz PWM, level-shifted to 0–5 V, low-pass filtered and buffered to an analog voltage |
+| Throttle output | 20 kHz, 10-bit PWM (`0–1023`), level-shifted to 0–5 V, low-pass filtered and buffered to an analog voltage |
 | Lowest measurable speed | 13.8 rpm (limited by the 50 ms window) |
 | Tuned gains (working range around 150 rpm) | Kp = 0.7, Ki = 0.2, Kd = 0.14 |
 | Operating modes | Slider step (PID 1, pin 27), waveform tracking (PID 2, pin 23), direct open-loop throttle (pin 25) |
@@ -89,7 +89,10 @@ Closed-loop **speed controller for a BLDC hub motor** on **ESP32**, with a **Lab
 | PWM, PID 1 (slider mode) | `27` | Used when `SetSpeed > 0` |
 | PWM, PID 2 (waveform mode) | `23` | Used when `SetSpeed = 0` (waveform from LabVIEW) |
 | PWM, direct throttle | `25` | Open-loop, LabVIEW sends 0–1023 |
-| Throttle readback | ADC pin | See firmware for the pin |
+| Throttle readback | `35` | `ADC1_CHANNEL_7` (12-bit, `0–3.3 V`) for throttle voltage monitoring |
+| Cycle debug toggle | `14` | Toggles every 50 ms control cycle (`PIN_CYCLE`) |
+| UART RX debug toggle | `15` | Toggles when a 42-byte packet is received (`PIN_RX`) |
+| UART TX debug toggle | `13` | Toggles when telemetry is sent (`PIN_TX`) |
 
 ### 2.3 PWM/DC circuit
 
@@ -97,7 +100,7 @@ Closed-loop **speed controller for a BLDC hub motor** on **ESP32**, with a **Lab
 
 *Figure 4. PWM/DC circuit.*
 
-A 3.3 V, 50 kHz PWM from the ESP32 passes through a transistor stage that raises the swing to 0–5 V, then a low-pass filter that keeps only the average value, then a buffer so the driver input does not load the filter.
+A 3.3 V, 20 kHz (10-bit) PWM from the ESP32 passes through a transistor stage that raises the swing to 0–5 V, then a low-pass filter that keeps only the average value, then a buffer so the driver input does not load the filter.
 
 ### 2.4 Pulse multiplier circuit
 
@@ -196,13 +199,14 @@ Larger Kp gives a faster response but more overshoot and oscillation. A large Ki
 ### 3.5 Repository structure
 
 ```
-PID_Speed_Control/
-├── src/                          # ESP32 firmware sources
-├── include/                      # Headers
-├── lib/                          # Project libraries
+PID_SpeedControl/
+├── docs/
+│   └── images/                   # Report figures and test plots
+├── include/                      # Header files (config, PID, speed, filter)
+├── lib/                          # Extra libraries (unused ACS712 reference)
+├── src/                          # ESP-IDF firmware sources (app_main, drivers)
 ├── .vscode/                      # Editor configuration
-├── CMakeLists.txt                # Build configuration
-├── LapView_HTDieuKhienTocDo.vi   # LabVIEW monitoring and control interface
+├── CMakeLists.txt                # Top-level ESP-IDF CMake configuration
 └── README.md
 ```
 
@@ -210,11 +214,22 @@ PID_Speed_Control/
 
 ## IV. Getting started
 
-> **To complete:** the items below were not in the report. Fill them in from the firmware before publishing.
+- **Framework & Toolchain:** **ESP-IDF** (CMake / `idf.py`, compatible with ESP-IDF v4.x and v5.x; uses `gptimer` + `adc_oneshot` on v5.x, `timer` + `adc1` on v4.x, and FreeRTOS task notifications for the 50 ms loop).
+- **Board:** ESP32 (`esp32doit-devkit-v1` / ESP32-WROOM-32).
+- **UART configuration:** `UART_NUM_0` at **115200 baud**, 8N1. Runtime logs are disabled (`esp_log_level_set("*", ESP_LOG_NONE)`) so `UART0` stays clean for binary frames.
+- **Packet format (little-endian):**
+  - **PC → ESP32 (`42 bytes`):** `potRaw` (`int16_t`, bytes `0..1`), `waveformSetSpeed` (`double`, `2..9`), `Kp` (`double`, `10..17`), `Ki` (`double`, `18..25`), `Kd` (`double`, `26..33`), `setSpeed` (`double`, `34..41`).
+  - **ESP32 → PC (`45 bytes`):** `1 byte` start marker `'S'` (`0x53`) + `44 bytes` `SensorData` struct (`inputVoltage`, `outputVoltage`, `potValue`, `outputAdcRaw`, `rpm`, `set_speed_feedback`, `pid_error`, `pid_integral`, `pid_derivative_rate`, `pid_output_raw`, `pid_output_pwm_final`).
 
-- Toolchain and version: `<fill in>`
-- Board: ESP32 (`<module name>`)
-- UART baud rate and packet format used by the `.vi`: `<fill in>`
+**Build and flash (ESP-IDF)**
+
+```bash
+idf.py set-target esp32
+idf.py build
+idf.py -p <PORT> flash
+```
+
+> **Tip:** If LabVIEW reads immediately on power-up, disable bootloader logs in `idf.py menuconfig` (`Bootloader config -> Bootloader log verbosity -> No output`) and set console output to `None` (`Component config -> ESP System Settings -> Channel for console output -> None`).
 
 **Run the interface**
 
@@ -288,14 +303,13 @@ Overshoot is larger and settling is slower when decelerating, since there is no 
 - Below about 13.8 rpm the speed cannot be measured, because a 50 ms window then holds fewer than two edges.
 - Tracking error is clearly larger in the 20–40 rpm range, and grows when the reference changes quickly (for example T = 5 s).
 - Gains were tuned for around 150 rpm, the working range of the vehicle. Other ranges may need retuning.
-- Tested on one wheel on a bench, not on the full six-wheel vehicle or under road load.
-- FreeRTOS is not used, so the 50 ms period is not scheduled deterministically.
+- Tested on one wheel on a bench, not on the full six-wheel vehicle or under road load (multi-wheel coordination on the full rover is not implemented yet).
 
 ---
 
 ## VII. Future improvements
 
-- Move to FreeRTOS on the central ESP32 and on every wheel, so the 50 ms cycle is scheduled deterministically.
+- Synchronize FreeRTOS tasks across the central ESP32 and all six wheel controllers on the rover.
 - Add a current loop inside the speed loop for smoother acceleration, more accurate braking and better rejection of sudden load changes.
 - Add active braking to shorten deceleration.
 
