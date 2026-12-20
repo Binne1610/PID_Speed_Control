@@ -201,7 +201,8 @@ Larger Kp gives a faster response but more overshoot and oscillation. A large Ki
 ```
 PID_Speed_Control/
 ├── docs/
-│   └── images/                   # Report figures and test plots
+│   ├── images/                   # Report figures and test plots
+│   └── calibration/              # Current sensor calibration data and MATLAB script
 ├── include/                      # Header files (config, PID, speed, filter)
 ├── lib/                          # Extra libraries (unused ACS712 reference)
 ├── LabView/                      # LabVIEW monitoring and control interface (LapView_HTDieuKhienTocDo.vi)
@@ -210,6 +211,88 @@ PID_Speed_Control/
 ├── CMakeLists.txt                # Top-level ESP-IDF CMake configuration
 └── README.md
 ```
+
+### 3.6 Current sensor calibration
+
+The current is measured with an **ACS712 (20 A)** whose output goes through a resistor divider into an ESP32 ADC pin. Calibration finds the input–output relation of the whole chain (sensor, divider and ADC) so a raw ADC value can be converted to amperes. The current loop is not part of this project (see [Limitations](#vi-limitations-and-known-issues)); this calibration prepares the sensor for the planned current loop.
+
+**Requirement:** mean absolute percentage error below 5 %.
+
+**Model.** The ADC value maps to the pin voltage by `V = ADC / 4095 × 3.3`, and the current is taken as a linear function of the raw reading:
+
+```
+I = a · ADC + b
+```
+
+**Test setup**
+
+[![Calibration test circuit](docs/images/calib-circuit.png)](docs/images/calib-circuit.png)
+
+*Figure 10. Test circuit: 24 V source, six power resistors (50 W, 10 Ω each) in parallel, the ACS712 in series, and its output to the ESP32.*
+
+1. Connect the six resistors in parallel and close the circuit through the sensor.
+2. Read the current on a clamp meter (reference, DC error 1 %) and the raw ADC value on the ESP32, and record both.
+3. Repeat with fewer resistors in parallel, down to one, to get different currents.
+4. Swap the two sensor terminals to repeat the measurement with the current in the reverse direction (negative values).
+
+**Calibration data** (13 samples)
+
+[![ADC samples and reference current](docs/images/calib-data-table.png)](docs/images/calib-data-table.png)
+
+*Figure 11. Raw ADC, pin voltage and reference current. The lower block is the reverse direction.*
+
+The same data is in [`docs/calibration/calib_data.csv`](docs/calibration/calib_data.csv).
+
+**Regression**
+
+One common line is fitted to both directions in MATLAB ([`calib_current.m`](docs/calibration/calib_current.m)).
+
+[![MATLAB regression plot](docs/images/calib-regression-plot.png)](docs/images/calib-regression-plot.png)
+
+*Figure 12. Forward samples (blue), reverse samples (red) and the common regression line.*
+
+```
+I = 0.011962 · ADC − 23.565
+```
+
+The line crosses 0 A at about ADC = 1970 (1.59 V).
+
+**Reliability.** The coefficient of determination compares the residual error with the spread of the reference currents:
+
+$$
+R^2 = 1 - \frac{SS_{res}}{SS_{tot}} = 1 - \frac{\sum_{i=1}^{n}\left(I_i - \hat{I}_i\right)^2}{\sum_{i=1}^{n}\left(I_i - \bar{I}\right)^2}
+$$
+
+`I_i` is the reference current of sample *i*, `Î_i = a·ADC_i + b` the value from the line, `Ī` the mean reference current and `n` the number of samples.
+
+| Metric | Value |
+| --- | --- |
+| Samples `n` | 13 |
+| Slope `a` | 0.011962 A per count |
+| Offset `b` | −23.565 A |
+| **R²** | **0.99997** |
+| RMSE | 0.040 A |
+| Mean absolute error | 0.031 A |
+| Maximum absolute error | 0.078 A |
+| Mean absolute percentage error (11 non-zero samples) | 0.51 % |
+
+R² close to 1 shows the response is linear over the tested range (about −13 A to +11 A), and the errors in amperes give the accuracy. These errors are measured on the same 13 samples used for the fit, so the check below uses separate readings.
+
+**Verification with new readings**
+
+[![Verification against the clamp meter](docs/images/calib-validation-table.png)](docs/images/calib-validation-table.png)
+
+*Figure 13. Current from the ADC against the clamp meter, with the percentage error per row.*
+
+| Metric (14 readings, 12 non-zero) | Value |
+| --- | --- |
+| Mean absolute percentage error | 3.48 % (below the 5 % requirement) |
+| Largest percentage error | 7.92 % at 2.4 A |
+| Mean absolute error | 0.22 A |
+| Maximum absolute error | 0.32 A |
+| R² against the clamp meter | 0.9992 |
+
+The mean error meets the requirement, but individual readings can reach or exceed 5 % at low current (one row at 5 %, one at 7.92 %), where a fixed error of about 0.2 A is a larger share of the reading. The clamp meter itself has 1 % error on the DC range.
 
 ---
 
